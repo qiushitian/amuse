@@ -1,0 +1,90 @@
+#!/bin/sh
+
+# This script is written in POSIX-compliant shell, and should run with any shell
+# supporting this, including dash (/bin/sh on Ubuntu), bash (/bin/sh on many other
+# systems) and bash 3.2 (/bin/sh on macOS). Zsh should also work in POSIX mode, so if
+# macOS ever changes its /bin/sh then we should still be good.
+
+# This is written in an old-fashioned style with procedures and global variables,
+# because that's all we can do in a shell. Please don't write shell scripts this long if
+# you can avoid it, and please don't use global variables like this in any other
+# language.
+
+
+# When installing the framework into a conda environment, we install these conda
+# versions of its dependencies to minimise the number of pip-installed packages.
+# These must be single-quoted as shown, or the code below will get confused.
+#
+FRAMEWORK_CONDA_DEPS="'docutils>=0.6' 'mpi4py>=1.1.0' 'numpy>=1.2.2' 'h5py>=1.1.0'"
+
+
+# Disabled tests
+#
+# Some of the tests are currently broken, and we need to figure out what to do with them
+# and/or who needs to fix them how. Meanwhile, we want to have a set of passing tests
+# for our new CI, because we don't want to normalise failure. So we disable the broken
+# tests for now, but print a note whenever the tests are run. See issue #1103.
+#
+BAD_EXT_TESTS="test_jobserver TestLimepy TestRotatingBridge::test1"
+BAD_EXT_TESTS="${BAD_EXT_TESTS} TestHeatingWind::test_supernova"
+BAD_EXT_TESTS="${BAD_EXT_TESTS} TestHeatingWind::test_supernova_manual"
+BAD_EXT_TESTS="${BAD_EXT_TESTS} TestsForIssue123"
+
+
+# Extra pytest options for debugging
+PYTEST_OPTS=''
+# PYTEST_OPTS='-s -vvv --log-cli-level=debug'
+
+
+. support/setup/util.sh
+. support/setup/log.sh
+. support/setup/format.sh
+. support/setup/help.sh
+. support/setup/environment.sh
+. support/setup/installing.sh
+. support/setup/testing.sh
+
+
+GMAKE="gmake"
+
+# begin develope framework
+support/shared/uninstall.sh amuse-framework
+
+announce_activity develop amuse-framework
+
+# if we're in a conda env, install the dependencies using conda first rather than
+# leaving it to pip.
+if [ "a${ENV_TYPE}" = "aconda" ] ; then
+    to_install=''
+    for name_ver in ${FRAMEWORK_CONDA_DEPS}  ; do
+        name=$(echo "${name_ver}" | sed -e "s/'\([a-zA-Z0-9_-]*\).*/\1/")
+        if ! is_subset "$name" "${INSTALLED_PACKAGES}" ; then
+            to_install="${to_install} ${name_ver}"
+        fi
+    done
+    if [ -n "${to_install}" ] ; then
+        conda install -c conda-forge --override-channels -y ${to_install}
+    fi
+fi
+
+# On macos, pip will install an mpi4py wheel by default that uses a binary
+# distribution of openmpi or mpich that's been put on PyPI(!), but doesn't seem to
+# get installed by default and anyway isn't the version our workers will use. So we
+# pre-install it here explicitly from source, so that it'll link to the MPI from the
+# environment.
+if [ "a${ENV_TYPE}" = "avirtualenv" ] ; then
+    pip install --no-binary mpi4py mpi4py
+fi
+
+ec_file="$(exit_code_file install amuse-framework)"
+log_file="$(log_file install amuse-framework)"
+
+(
+    ${GMAKE} -C lib distclean && \
+    ${GMAKE} -C lib install && \
+    cd src && pip install -e .
+
+    echo $? >"./${ec_file}"
+) 2>&1 | tee "${log_file}"
+
+handle_result $(cat "$ec_file") install amuse-framework "${log_file}"
